@@ -1,0 +1,80 @@
+pipeline {
+agent any
+
+environment {
+    AWS_REGION = 'us-east-1'
+GIT_REPO_URL = 'https://github.com/PawnKumar123/code.git'
+GIT_BRANCH = 'main'
+WAR_NAME = 'tomcat-app.war' // produced by Maven
+TOMCAT_WEBAPPS = '/opt/tomcat/webapps'
+DEPLOY_AS = 'ROOT.war' // deploy context
+// For remote deploy via SSH, set credentials and host; leave blank for local deploy
+SSH_CRED_ID = 'tomcat-ssh-creds'
+REMOTE_HOST = '' // e.g., ec2-1-2-3-4.compute.amazonaws.com
+REMOTE_USER = 'ubuntu'
+}
+
+options {
+timestamps()
+buildDiscarder(logRotator(numToKeepStr: '20'))
+}
+
+stages {
+stage('Checkout') {
+steps {
+git url: env.GIT_REPO_URL, branch: env.GIT_BRANCH
+}
+}
+
+stage('Build') {
+  steps {
+    sh 'mvn -v'
+    sh 'mvn clean package -DskipTests'
+    sh 'ls -l target || true'
+  }
+}
+
+stage('Deploy') {
+  when { expression { fileExists("target/${env.WAR_NAME}") } }
+  steps {
+    script {
+      def war = "target/${env.WAR_NAME}"
+      if (env.REMOTE_HOST?.trim()) {
+        // Remote deployment via SSH
+        sshagent(credentials: [env.SSH_CRED_ID]) {
+          sh """
+            scp ${war} ${env.REMOTE_USER}@${env.REMOTE_HOST}:${env.TOMCAT_WEBAPPS}/${env.DEPLOY_AS}
+            ssh ${env.REMOTE_USER}@${env.REMOTE_HOST} 'sudo systemctl restart tomcat'
+          """
+        }
+      } else {
+        // Local deployment on the Jenkins agent itself
+        sh """
+          sudo cp ${war} ${env.TOMCAT_WEBAPPS}/${env.DEPLOY_AS}
+          sudo chown $(whoami):$(whoami) ${env.TOMCAT_WEBAPPS}/${env.DEPLOY_AS} || true
+          sudo systemctl restart tomcat
+        """
+      }
+    }
+  }
+}
+
+stage('Validate') {
+  steps {
+    script {
+      def targetHost = env.REMOTE_HOST?.trim() ? env.REMOTE_HOST : 'localhost'
+      sh "curl -sf http://${targetHost}:8080/ -o /dev/null"
+    }
+  }
+}
+}
+
+post {
+success {
+echo 'Build and Deploy successful.'
+}
+failure {
+echo 'Build/Deploy failed. Check logs.'
+}
+}
+}
